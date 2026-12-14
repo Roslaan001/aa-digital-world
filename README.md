@@ -23,6 +23,25 @@ After signing in to the admin page, use **Download backup** to save the current 
 
 The checked-in `public/catalog.json` is used only to seed an empty R2 bucket. Once the live catalog exists in R2, editing that starter file does not overwrite live products.
 
+## Storage: Cloudflare R2 & AWS S3 Fallback
+
+The application supports both Cloudflare R2 and AWS S3 as interchangeable storage backends for catalog data, product images, and videos.
+
+### Using AWS S3 (e.g. while R2 is undergoing maintenance)
+
+In `wrangler.toml` (or via Cloudflare Pages environment variables):
+- `STORAGE_BACKEND`: set to `"s3"`
+- `AWS_REGION`: `"eu-west-2"`
+- `AWS_S3_BUCKET`: `"aa-digital-world-product-images"`
+
+Add the following encrypted secrets to Cloudflare Pages (or `.dev.vars` locally):
+- `AWS_ACCESS_KEY_ID`: Your AWS IAM access key ID
+- `AWS_SECRET_ACCESS_KEY`: Your AWS IAM secret access key
+
+### Switching back to R2
+
+Once your Cloudflare R2 issues are resolved, simply change `STORAGE_BACKEND` in `wrangler.toml` or Cloudflare Pages to `"r2"` (or remove the variable). The application will immediately revert to the native `PRODUCT_IMAGES` R2 binding.
+
 ## Social sharing
 
 The Open Graph and Twitter preview tags use the default `aa-digital-world.pages.dev` address. If the Pages project uses a custom domain, update those absolute URLs in `public/index.html` to that domain.

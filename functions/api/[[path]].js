@@ -177,9 +177,247 @@ async function constantTimeEqual(leftValue, rightValue) {
   return difference === 0;
 }
 
+function toHex(buffer) {
+  return Array.from(new Uint8Array(buffer))
+    .map(b => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function sha256Hex(data) {
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : (data instanceof Uint8Array ? data : new Uint8Array(data));
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return toHex(hash);
+}
+
+async function hmacSha256(key, data) {
+  const dataBytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  let cryptoKey;
+  if (key instanceof CryptoKey) {
+    cryptoKey = key;
+  } else {
+    const rawKey = typeof key === "string" ? new TextEncoder().encode(key) : key;
+    cryptoKey = await crypto.subtle.importKey(
+      "raw",
+      rawKey,
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"]
+    );
+  }
+  return await crypto.subtle.sign("HMAC", cryptoKey, dataBytes);
+}
+
+function parseContentRange(header) {
+  if (!header) return null;
+  const match = header.match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/);
+  if (!match) return null;
+  const offset = parseInt(match[1], 10);
+  const end = parseInt(match[2], 10);
+  const total = match[3] !== "*" ? parseInt(match[3], 10) : undefined;
+  return { offset, length: end - offset + 1, total };
+}
+
+function createS3Storage(env) {
+  const bucket = env.AWS_S3_BUCKET || env.S3_BUCKET || "aa-digital-world-product-images";
+  const region = env.AWS_REGION || env.AWS_DEFAULT_REGION || "eu-west-2";
+  const accessKeyId = env.AWS_ACCESS_KEY_ID;
+  const secretAccessKey = env.AWS_SECRET_ACCESS_KEY;
+
+  if (!accessKeyId || !secretAccessKey) {
+    throw httpError("AWS S3 credentials missing. Please set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.", 503);
+  }
+
+  const host = `${bucket}.s3.${region}.amazonaws.com`;
+  const endpoint = `https://${host}`;
+
+  async function request(method, key, options = {}) {
+    const canonicalUri = "/" + key.split("/").map(encodeURIComponent).join("/");
+    const url = new URL(canonicalUri, endpoint);
+
+    const now = new Date();
+    const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+    const dateStamp = amzDate.slice(0, 8);
+
+    const bodyBytes = options.body
+      ? (typeof options.body === "string"
+          ? new TextEncoder().encode(options.body)
+          : (options.body instanceof Uint8Array
+              ? options.body
+              : (options.body instanceof ArrayBuffer
+                  ? new Uint8Array(options.body)
+                  : new Uint8Array(await new Response(options.body).arrayBuffer()))))
+      : new Uint8Array(0);
+
+    const payloadHash = await sha256Hex(bodyBytes);
+
+    const headersToSign = new Map();
+    headersToSign.set("host", host);
+    headersToSign.set("x-amz-date", amzDate);
+    headersToSign.set("x-amz-content-sha256", payloadHash);
+
+    if (options.contentType) {
+      headersToSign.set("content-type", options.contentType);
+    }
+    if (options.cacheControl) {
+      headersToSign.set("cache-control", options.cacheControl);
+    }
+    if (options.range) {
+      headersToSign.set("range", options.range);
+    }
+
+    const sortedHeaderKeys = Array.from(headersToSign.keys()).sort();
+    const canonicalHeaders = sortedHeaderKeys.map(k => `${k}:${headersToSign.get(k).trim()}\n`).join("");
+    const signedHeaders = sortedHeaderKeys.join(";");
+
+    const canonicalRequest = [
+      method,
+      canonicalUri,
+      "",
+      canonicalHeaders,
+      signedHeaders,
+      payloadHash
+    ].join("\n");
+
+    const credentialScope = `${dateStamp}/${region}/s3/aws4_request`;
+    const stringToSign = [
+      "AWS4-HMAC-SHA256",
+      amzDate,
+      credentialScope,
+      await sha256Hex(canonicalRequest)
+    ].join("\n");
+
+    const kDate = await hmacSha256("AWS4" + secretAccessKey, dateStamp);
+    const kRegion = await hmacSha256(kDate, region);
+    const kService = await hmacSha256(kRegion, "s3");
+    const kSigning = await hmacSha256(kService, "aws4_request");
+    const signature = toHex(await hmacSha256(kSigning, stringToSign));
+
+    const authorization = `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+    const headers = new Headers();
+    for (const [k, v] of headersToSign.entries()) {
+      headers.set(k, v);
+    }
+    headers.set("Authorization", authorization);
+
+    return await fetch(url.toString(), {
+      method,
+      headers,
+      body: method === "GET" || method === "HEAD" ? undefined : bodyBytes
+    });
+  }
+
+  return {
+    async get(key, options = {}) {
+      let rangeHeader = undefined;
+      if (options.range) {
+        if (typeof options.range === "string") {
+          rangeHeader = options.range;
+        } else if (typeof options.range.get === "function") {
+          rangeHeader = options.range.get("Range") || options.range.get("range");
+        } else if (typeof options.range.range === "string") {
+          rangeHeader = options.range.range;
+        }
+      }
+
+      const res = await request("GET", key, { range: rangeHeader });
+      if (res.status === 404) return null;
+      if (!res.ok && res.status !== 206) {
+        throw new Error(`S3 GetObject failed (${res.status}): ${await res.text()}`);
+      }
+
+      const rangeParsed = parseContentRange(res.headers.get("Content-Range"));
+      const totalSize = rangeParsed?.total ?? Number(res.headers.get("Content-Length") || 0);
+
+      return {
+        body: res.body,
+        status: res.status,
+        async text() { return await res.text(); },
+        async arrayBuffer() { return await res.arrayBuffer(); },
+        async json() { return await res.json(); },
+        httpMetadata: {
+          contentType: res.headers.get("Content-Type") || "",
+          cacheControl: res.headers.get("Cache-Control") || ""
+        },
+        httpEtag: res.headers.get("ETag") || "",
+        size: totalSize,
+        range: rangeParsed ? { offset: rangeParsed.offset, length: rangeParsed.length } : null,
+        writeHttpMetadata(targetHeaders) {
+          const ct = res.headers.get("Content-Type");
+          if (ct) targetHeaders.set("Content-Type", ct);
+          const cc = res.headers.get("Cache-Control");
+          if (cc) targetHeaders.set("Cache-Control", cc);
+        }
+      };
+    },
+
+    async head(key) {
+      const res = await request("HEAD", key);
+      if (res.status === 404) return null;
+      if (!res.ok) {
+        throw new Error(`S3 HeadObject failed (${res.status})`);
+      }
+      return {
+        httpMetadata: {
+          contentType: res.headers.get("Content-Type") || "",
+          cacheControl: res.headers.get("Cache-Control") || ""
+        },
+        httpEtag: res.headers.get("ETag") || "",
+        size: Number(res.headers.get("Content-Length") || 0),
+        range: null,
+        writeHttpMetadata(targetHeaders) {
+          const ct = res.headers.get("Content-Type");
+          if (ct) targetHeaders.set("Content-Type", ct);
+          const cc = res.headers.get("Cache-Control");
+          if (cc) targetHeaders.set("Cache-Control", cc);
+        }
+      };
+    },
+
+    async put(key, body, options = {}) {
+      const contentType = options.httpMetadata?.contentType || "application/octet-stream";
+      const cacheControl = options.httpMetadata?.cacheControl;
+      const res = await request("PUT", key, {
+        body,
+        contentType,
+        cacheControl
+      });
+      if (!res.ok) {
+        throw new Error(`S3 PutObject failed (${res.status}): ${await res.text()}`);
+      }
+      return { key };
+    },
+
+    async delete(key) {
+      const res = await request("DELETE", key);
+      if (!res.ok && res.status !== 404) {
+        throw new Error(`S3 DeleteObject failed (${res.status}): ${await res.text()}`);
+      }
+    }
+  };
+}
+
+function getStorage(env) {
+  const hasS3Config = Boolean(env.AWS_S3_BUCKET || env.S3_BUCKET || env.AWS_ACCESS_KEY_ID);
+  const preferS3 = env.STORAGE_BACKEND === "s3" || env.USE_S3 === "true";
+  const preferR2 = env.STORAGE_BACKEND === "r2" || env.USE_R2 === "true";
+
+  if (preferS3 || (!preferR2 && hasS3Config && !env.PRODUCT_IMAGES)) {
+    return createS3Storage(env);
+  }
+  if (!preferS3 && env.PRODUCT_IMAGES) {
+    return env.PRODUCT_IMAGES;
+  }
+  if (hasS3Config) {
+    return createS3Storage(env);
+  }
+  throw httpError("Storage is not configured: neither Cloudflare R2 binding nor AWS S3 is available.", 503);
+}
+
 async function readCatalog(context) {
   const { env, request } = context;
-  const stored = await env.PRODUCT_IMAGES.get(CATALOG_KEY);
+  const storage = getStorage(env);
+  const stored = await storage.get(CATALOG_KEY);
   if (stored) {
     try {
       const catalog = JSON.parse(await stored.text());
@@ -188,7 +426,7 @@ async function readCatalog(context) {
     throw new Error("The stored catalog is not a product list.");
   }
 
-  // Seed the R2 catalog from the checked-in starter list on the first request.
+  // Seed the catalog from the checked-in starter list on the first request.
   const assetUrl = new URL("/catalog.json", request.url);
   const asset = await env.ASSETS.fetch(new Request(assetUrl));
   if (!asset.ok) return [];
@@ -225,7 +463,8 @@ async function migrateStarterProducts(catalog, context) {
 }
 
 async function saveCatalog(env, catalog) {
-  await env.PRODUCT_IMAGES.put(CATALOG_KEY, JSON.stringify(catalog), {
+  const storage = getStorage(env);
+  await storage.put(CATALOG_KEY, JSON.stringify(catalog), {
     httpMetadata: { contentType: "application/json; charset=utf-8", cacheControl: "no-store" }
   });
 }
@@ -235,7 +474,8 @@ async function serveImage(rawKey, env) {
   try { key = rawKey.split("/").map(decodeURIComponent).join("/"); }
   catch { return json({ error: "Image not found." }, 404); }
   if (!/^products\/[a-f0-9-]+\.(jpg|png|webp)$/i.test(key)) return json({ error: "Image not found." }, 404);
-  const object = await env.PRODUCT_IMAGES.get(key);
+  const storage = getStorage(env);
+  const object = await storage.get(key);
   if (!object) return json({ error: "Image not found." }, 404);
   const headers = new Headers();
   object.writeHttpMetadata(headers);
@@ -250,9 +490,10 @@ async function serveVideo(rawKey, request, env) {
   try { key = rawKey.split("/").map(decodeURIComponent).join("/"); }
   catch { return json({ error: "Video not found." }, 404); }
   if (!/^videos\/[a-f0-9-]+\.(mp4|webm)$/i.test(key)) return json({ error: "Video not found." }, 404);
+  const storage = getStorage(env);
   const object = request.method === "HEAD"
-    ? await env.PRODUCT_IMAGES.head(key)
-    : await env.PRODUCT_IMAGES.get(key, request.headers.has("Range") ? { range: request.headers } : undefined);
+    ? await storage.head(key)
+    : await storage.get(key, request.headers.has("Range") ? { range: request.headers } : undefined);
   if (!object) return json({ error: "Video not found." }, 404);
   const headers = new Headers();
   object.writeHttpMetadata(headers);
@@ -278,7 +519,8 @@ async function uploadImage(request, env, url) {
   const body = await request.arrayBuffer();
   if (!body.byteLength || body.byteLength > MAX_IMAGE_BYTES) return json({ error: "The image must be between 1 byte and 5 MB." }, 413);
   const key = `products/${crypto.randomUUID()}.${extension}`;
-  await env.PRODUCT_IMAGES.put(key, body, {
+  const storage = getStorage(env);
+  await storage.put(key, body, {
     httpMetadata: { contentType: type, cacheControl: "public, max-age=31536000, immutable" }
   });
   return json({ key, imageUrl: `${url.origin}/api/images/${key}` }, 201);
@@ -289,7 +531,8 @@ async function deleteImage(rawKey, env) {
   try { key = rawKey.split("/").map(decodeURIComponent).join("/"); }
   catch { return json({ error: "Invalid image path." }, 400); }
   if (!/^products\/[a-f0-9-]+\.(jpg|png|webp)$/i.test(key)) return json({ error: "Invalid image path." }, 400);
-  await env.PRODUCT_IMAGES.delete(key);
+  const storage = getStorage(env);
+  await storage.delete(key);
   return new Response(null, { status: 204 });
 }
 
@@ -302,7 +545,8 @@ async function uploadVideo(request, env) {
   const body = await request.arrayBuffer();
   if (!body.byteLength || body.byteLength > MAX_VIDEO_BYTES) return json({ error: "The video must be between 1 byte and 25 MB." }, 413);
   const key = `videos/${crypto.randomUUID()}.${extension}`;
-  await env.PRODUCT_IMAGES.put(key, body, {
+  const storage = getStorage(env);
+  await storage.put(key, body, {
     httpMetadata: { contentType: type, cacheControl: "public, max-age=31536000, immutable" }
   });
   return json({ key, videoUrl: `/api/videos/${key}` }, 201);
@@ -313,7 +557,8 @@ async function deleteVideo(rawKey, env) {
   try { key = rawKey.split("/").map(decodeURIComponent).join("/"); }
   catch { return json({ error: "Invalid video path." }, 400); }
   if (!/^videos\/[a-f0-9-]+\.(mp4|webm)$/i.test(key)) return json({ error: "Invalid video path." }, 400);
-  await env.PRODUCT_IMAGES.delete(key);
+  const storage = getStorage(env);
+  await storage.delete(key);
   return new Response(null, { status: 204 });
 }
 
@@ -429,6 +674,7 @@ async function deleteProduct(id, context, url) {
   if (index < 0) return json({ error: "Product not found." }, 404);
   const [product] = catalog.splice(index, 1);
   await saveCatalog(context.env, catalog);
+  const storage = getStorage(context.env);
 
   const productImages = Array.isArray(product.images) && product.images.length ? product.images : (product.image_url ? [product.image_url] : []);
   for (const imgUrlStr of productImages) {
@@ -442,14 +688,14 @@ async function deleteProduct(id, context, url) {
       catch { key = ""; }
       if (/^products\/[a-f0-9-]+\.(jpg|png|webp)$/i.test(key)
         && !catalog.some(item => (Array.isArray(item.images) ? item.images.includes(imgUrlStr) : item.image_url === imgUrlStr))) {
-        await context.env.PRODUCT_IMAGES.delete(key);
+        await storage.delete(key);
       }
     }
   }
 
   const videoKey = storedVideoKey(product.video_url, url.origin);
   if (videoKey && !catalog.some(item => item.video_url === product.video_url)) {
-    await context.env.PRODUCT_IMAGES.delete(videoKey);
+    await storage.delete(videoKey);
   }
   return new Response(null, { status: 204 });
 }
