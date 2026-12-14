@@ -80,3 +80,13 @@ footer{font-size:12px}
   .form-grid small{font-size:12px}
   .category-form{flex-direction:column}
 }
+
+/* Variants editor & Trash tabs */
+.variants-editor { display: flex; flex-direction: column; gap: 0.5rem; }
+.variants-header { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; font-size: 0.875rem; font-weight: 600; }
+.variants-list { display: flex; flex-direction: column; gap: 0.4rem; }
+.variant-row { display: grid; grid-template-columns: 1fr 140px auto; gap: 0.5rem; align-items: center; }
+.variant-row input { width: 100%; }
+.variant-remove { padding: 0.35rem 0.65rem; }
+.inventory-tabs { display: flex; gap: 0.4rem; }
+.inventory-tabs .is-active { background: #10130f; color: #f6f7f2; border-color: #10130f; }

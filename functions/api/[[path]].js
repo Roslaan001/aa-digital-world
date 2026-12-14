@@ -15,6 +15,40 @@ const STANDARD_CATEGORIES = new Map([
 ]);
 const SESSION_COOKIE = "aa-admin-session";
 const SESSION_SECONDS = 8 * 60 * 60;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 5;
+const loginAttempts = new Map();
+
+function clientIp(request) {
+  return (
+    request.headers.get("CF-Connecting-IP") ||
+    request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim() ||
+    "unknown"
+  );
+}
+
+function getRateLimit(ip, now = Date.now()) {
+  if (loginAttempts.size > 200) {
+    for (const [key, entry] of loginAttempts) {
+      if (now - entry.start >= LOGIN_WINDOW_MS) loginAttempts.delete(key);
+    }
+  }
+  const entry = loginAttempts.get(ip);
+  if (!entry || now - entry.start >= LOGIN_WINDOW_MS) return { limited: false, retryAfter: 0 };
+  if (entry.count >= LOGIN_MAX_ATTEMPTS) {
+    return { limited: true, retryAfter: Math.max(1, Math.ceil((LOGIN_WINDOW_MS - (now - entry.start)) / 1000)) };
+  }
+  return { limited: false, retryAfter: 0 };
+}
+
+function recordFailedLogin(ip, now = Date.now()) {
+  const entry = loginAttempts.get(ip);
+  if (!entry || now - entry.start >= LOGIN_WINDOW_MS) {
+    loginAttempts.set(ip, { count: 1, start: now });
+  } else {
+    entry.count += 1;
+  }
+}
 const OLD_STARTER_PRODUCTS = new Map([
   ["starter-01", ["Everyday charging set", "A handy mix of chargers and cables"]],
   ["starter-02", ["Cable colour collection", "Cable options in a range of colours"]],
@@ -39,7 +73,7 @@ export async function onRequest(context) {
     if (request.method === "GET" && path === "/api/health") return json({ ok: true });
     if (request.method === "GET" && path === "/api/products") {
       const products = await readCatalog(context);
-      return json(products.filter(product => product.is_published !== false && product.is_published !== 0));
+      return json(products.filter(product => !product.deleted_at && product.is_published !== false && product.is_published !== 0));
     }
     if (request.method === "GET" && path.startsWith("/api/images/")) {
       return serveImage(path.slice("/api/images/".length), env);
@@ -69,6 +103,8 @@ export async function onRequest(context) {
     if (path.startsWith("/api/admin/videos/") && request.method === "DELETE") {
       return deleteVideo(path.slice("/api/admin/videos/".length), env);
     }
+    const restoreMatch = path.match(/^\/api\/admin\/products\/([a-zA-Z0-9-]+)\/restore$/);
+    if (restoreMatch && request.method === "POST") return restoreTrashedProduct(restoreMatch[1], context);
     const productMatch = path.match(/^\/api\/admin\/products\/([a-zA-Z0-9-]+)$/);
     if (productMatch && request.method === "PATCH") return updateProduct(request, productMatch[1], context);
     if (productMatch && request.method === "DELETE") return deleteProduct(productMatch[1], context, url);
@@ -103,12 +139,21 @@ async function login(request, env, url) {
   if (!env.ADMIN_EMAIL || !env.ADMIN_PASSWORD || !env.SESSION_SECRET) {
     return json({ error: "Admin login is not configured yet." }, 503);
   }
+  const ip = clientIp(request);
+  const limit = getRateLimit(ip);
+  if (limit.limited) {
+    return json({ error: "Too many sign-in attempts. Please wait a few minutes and try again." }, 429, { "Retry-After": String(limit.retryAfter) });
+  }
   const body = await request.json();
   const email = String(body.email || "").trim().toLowerCase();
   const password = String(body.password || "");
   const emailMatches = await constantTimeEqual(email, env.ADMIN_EMAIL.trim().toLowerCase());
   const passwordMatches = await constantTimeEqual(password, env.ADMIN_PASSWORD);
-  if (!emailMatches || !passwordMatches) return json({ error: "Email or password is incorrect." }, 401);
+  if (!emailMatches || !passwordMatches) {
+    recordFailedLogin(ip);
+    return json({ error: "Email or password is incorrect." }, 401);
+  }
+  loginAttempts.delete(ip);
   const token = await createToken(env.ADMIN_EMAIL.trim().toLowerCase(), env.SESSION_SECRET);
   return json({ email: env.ADMIN_EMAIL.trim().toLowerCase() }, 200, {
     "Set-Cookie": `${SESSION_COOKIE}=${token}; Path=/api/admin; Max-Age=${SESSION_SECONDS}; HttpOnly; Secure; SameSite=Strict`
@@ -591,6 +636,21 @@ function normalizeProduct(body, imageUrl) {
   if (stock !== null && (!Number.isInteger(stock) || stock < 0)) throw httpError("Stock quantity must be zero or more.", 400);
   if (!primaryImageUrl || primaryImageUrl.length > 500) throw httpError("Upload at least one valid product photo.", 400);
   if (videoUrl && !/^\/api\/videos\/videos\/[a-f0-9-]+\.(mp4|webm)$/i.test(videoUrl)) throw httpError("Upload a valid MP4 or WebM product video.", 400);
+  const variants = [];
+  if (Array.isArray(body.variants)) {
+    if (body.variants.length > 30) throw httpError("A product can have up to 30 variants.", 400);
+    for (const v of body.variants) {
+      if (!v || typeof v !== "object") continue;
+      const label = String(v.label || "").trim().slice(0, 40);
+      if (!label) continue;
+      const vPrice = v.price_ngn === "" || v.price_ngn == null ? null : Number(v.price_ngn);
+      if (vPrice !== null && (!Number.isFinite(vPrice) || vPrice < 0)) {
+        throw httpError("Enter a valid variant price in naira.", 400);
+      }
+      variants.push({ label, price_ngn: vPrice });
+    }
+  }
+
   return {
     name, category, category_name: categoryName, tag: String(body.tag || STANDARD_CATEGORIES.get(category) || categoryName), detail,
     sku: String(body.sku || "").trim() || null,
@@ -598,6 +658,7 @@ function normalizeProduct(body, imageUrl) {
     compatibility: String(body.compatibility || "").trim() || null,
     price_ngn: price,
     stock_quantity: stock,
+    variants,
     is_available: Boolean(body.is_available),
     is_published: Boolean(body.is_published),
     image_url: primaryImageUrl,
@@ -627,7 +688,8 @@ async function updateProduct(request, id, context) {
   const values = normalizeProduct({
     ...body,
     images: Object.hasOwn(body, "images") ? body.images : catalog[index].images,
-    video_url: Object.hasOwn(body, "video_url") ? body.video_url : catalog[index].video_url
+    video_url: Object.hasOwn(body, "video_url") ? body.video_url : catalog[index].video_url,
+    variants: Object.hasOwn(body, "variants") ? body.variants : catalog[index].variants
   }, body.image_url || catalog[index].image_url);
   if (values.sku && catalog.some((item, itemIndex) => itemIndex !== index && item.sku && item.sku.toLowerCase() === values.sku.toLowerCase())) {
     throw httpError("That item code is already in use.", 409);
@@ -668,10 +730,32 @@ async function restoreProducts(request, context) {
   return json(catalog);
 }
 
+async function restoreTrashedProduct(id, context) {
+  const catalog = await readCatalog(context);
+  const index = catalog.findIndex(item => item.id === id);
+  if (index < 0) return json({ error: "Product not found." }, 404);
+  const updated = { ...catalog[index], updated_at: new Date().toISOString() };
+  delete updated.deleted_at;
+  catalog[index] = updated;
+  await saveCatalog(context.env, catalog);
+  return json(updated);
+}
+
 async function deleteProduct(id, context, url) {
   const catalog = await readCatalog(context);
   const index = catalog.findIndex(item => item.id === id);
   if (index < 0) return json({ error: "Product not found." }, 404);
+  const permanent = url.searchParams.get("permanent") === "1" || Boolean(catalog[index].deleted_at);
+  if (!permanent) {
+    catalog[index] = {
+      ...catalog[index],
+      is_published: false,
+      deleted_at: new Date().toISOString(),
+      updated_at: new Date().toISOString()
+    };
+    await saveCatalog(context.env, catalog);
+    return json(catalog[index]);
+  }
   const [product] = catalog.splice(index, 1);
   await saveCatalog(context.env, catalog);
   const storage = getStorage(context.env);

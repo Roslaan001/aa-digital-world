@@ -180,17 +180,25 @@ function renderCategories() {
 
 function drawInventory() {
   inventoryList.replaceChildren();
-  document.querySelector("#product-count").textContent = inventory.length;
+  const activeItems = inventory.filter(p => !p.deleted_at);
+  const trashedItems = inventory.filter(p => Boolean(p.deleted_at));
+  document.querySelector("#product-count").textContent = activeItems.length;
+  const trashCountEl = document.querySelector("#trash-count");
+  if (trashCountEl) trashCountEl.textContent = trashedItems.length;
 
-  const filtered = selectedInventoryCategory === "all"
-    ? inventory
-    : inventory.filter(p => categoryLabel(p).toLowerCase() === selectedInventoryCategory.toLowerCase());
+  const isTrashView = currentInventoryView === "trash";
+  const baseList = isTrashView ? trashedItems : activeItems;
+  const filtered = isTrashView || selectedInventoryCategory === "all"
+    ? baseList
+    : baseList.filter(p => categoryLabel(p).toLowerCase() === selectedInventoryCategory.toLowerCase());
 
   const emptyEl = document.querySelector("#inventory-empty");
   emptyEl.hidden = filtered.length > 0;
-  if (filtered.length === 0 && inventory.length > 0) {
+  if (isTrashView) {
+    emptyEl.textContent = "Trash is empty.";
+  } else if (filtered.length === 0 && activeItems.length > 0) {
     emptyEl.textContent = "No products found in this category.";
-  } else if (inventory.length === 0) {
+  } else if (activeItems.length === 0) {
     emptyEl.textContent = "No products yet. Add the first item using the form.";
   }
 
@@ -210,7 +218,31 @@ function drawInventory() {
     const info = document.createElement("small");
     const published = Boolean(product.is_published);
     const availability = product.is_available === false ? "Unavailable" : "Available";
-    info.textContent = `${categoryLabel(product)} · ${displayPrice(product.price_ngn)} · ${availability} · ${published ? "Published" : "Hidden"}`;
+    const variantSuffix = Array.isArray(product.variants) && product.variants.length ? ` · ${product.variants.length} variant${product.variants.length === 1 ? "" : "s"}` : "";
+    info.textContent = isTrashView
+      ? `${categoryLabel(product)} · ${displayPrice(product.price_ngn)}${variantSuffix} · In Trash`
+      : `${categoryLabel(product)} · ${displayPrice(product.price_ngn)}${variantSuffix} · ${availability} · ${published ? "Published" : "Hidden"}`;
+
+    if (isTrashView) {
+      copy.append(name, info);
+      const actions = document.createElement("div");
+      actions.className = "inventory-actions";
+      const restore = document.createElement("button");
+      restore.type = "button";
+      restore.textContent = "Restore";
+      restore.dataset.action = "restore";
+      restore.dataset.id = product.id;
+      const purge = document.createElement("button");
+      purge.type = "button";
+      purge.textContent = "Delete forever";
+      purge.className = "delete-product";
+      purge.dataset.action = "purge";
+      purge.dataset.id = product.id;
+      actions.append(restore, purge);
+      row.append(image, copy, actions);
+      inventoryList.append(row);
+      continue;
+    }
 
     const stockRow = document.createElement("div");
     stockRow.className = "inventory-stock-row";
@@ -352,8 +384,33 @@ function showVideoPreview(src, name) {
   document.querySelector("#video-preview").hidden = false;
 }
 
+let currentInventoryView = "active";
+
+function addVariantRow(label = "", price = "") {
+  const list = document.querySelector("#variants-list");
+  if (!list) return;
+  const row = document.createElement("div");
+  row.className = "variant-row";
+  row.innerHTML = `<input type="text" class="variant-label" maxlength="40" placeholder="Option (e.g. 2m / Black)" value="${String(label).replace(/"/g, "&quot;")}"><input type="number" class="variant-price" min="0" step="50" placeholder="Price ₦ (optional)" value="${price ?? ""}"><button type="button" class="quiet-button variant-remove" title="Remove variant">×</button>`;
+  row.querySelector(".variant-remove").addEventListener("click", () => row.remove());
+  list.append(row);
+}
+
+function readVariantRows() {
+  const rows = document.querySelectorAll("#variants-list .variant-row");
+  const variants = [];
+  for (const row of rows) {
+    const label = row.querySelector(".variant-label").value.trim();
+    const rawPrice = row.querySelector(".variant-price").value.trim();
+    if (!label) continue;
+    variants.push({ label, price_ngn: rawPrice === "" ? null : Number(rawPrice) });
+  }
+  return variants;
+}
+
 function clearForm() {
   productForm.reset();
+  document.querySelector("#variants-list")?.replaceChildren();
   document.querySelector("#product-id").value = "";
   document.querySelector("#product-stock").value = "";
   document.querySelector("#product-available").checked = true;
@@ -392,6 +449,13 @@ function editProduct(product) {
   document.querySelector("#product-compatibility").value = product.compatibility || "";
   document.querySelector("#product-available").checked = Boolean(product.is_available);
   document.querySelector("#product-published").checked = Boolean(product.is_published);
+  const variantsListEl = document.querySelector("#variants-list");
+  if (variantsListEl) {
+    variantsListEl.replaceChildren();
+    if (Array.isArray(product.variants)) {
+      for (const v of product.variants) addVariantRow(v.label || "", v.price_ngn ?? "");
+    }
+  }
   document.querySelector("#form-title").textContent = "Edit product";
   document.querySelector("#cancel-edit").hidden = false;
   currentImageUrl = product.image_url;
@@ -470,7 +534,24 @@ document.querySelector("#login-form").addEventListener("submit", async event => 
       }
     });
     document.querySelector("#login-password").value = "";
-    await openAdmin();
+    await document.querySelector("#add-variant-row")?.addEventListener("click", () => addVariantRow());
+document.querySelector("#tab-active")?.addEventListener("click", () => {
+  currentInventoryView = "active";
+  document.querySelector("#tab-active").classList.add("is-active");
+  document.querySelector("#tab-active").setAttribute("aria-selected", "true");
+  document.querySelector("#tab-trash").classList.remove("is-active");
+  document.querySelector("#tab-trash").setAttribute("aria-selected", "false");
+  drawInventory();
+});
+document.querySelector("#tab-trash")?.addEventListener("click", () => {
+  currentInventoryView = "trash";
+  document.querySelector("#tab-trash").classList.add("is-active");
+  document.querySelector("#tab-trash").setAttribute("aria-selected", "true");
+  document.querySelector("#tab-active").classList.remove("is-active");
+  document.querySelector("#tab-active").setAttribute("aria-selected", "false");
+  drawInventory();
+});
+openAdmin();
     if (!adminPanel.hidden) showMessage(`Signed in as ${result.email}.`);
   } catch (error) {
     showMessage(error.message, "error");
@@ -523,6 +604,7 @@ productForm.addEventListener("submit", async event => {
       detail: document.querySelector("#product-detail").value.trim(),
       price_ngn: document.querySelector("#product-price").value || null,
       stock_quantity: document.querySelector("#product-stock").value === "" ? null : Number(document.querySelector("#product-stock").value),
+      variants: readVariantRows(),
       brand: document.querySelector("#product-brand").value.trim(),
       compatibility: document.querySelector("#product-compatibility").value.trim(),
       is_available: document.querySelector("#product-available").checked,
@@ -613,14 +695,42 @@ inventoryList.addEventListener("click", async event => {
     return;
   }
   if (button.dataset.action === "delete") {
-    if (!window.confirm(`Delete “${product.name}” from the catalog? This cannot be undone.`)) return;
+    if (!window.confirm(`Move “${product.name}” to Trash? You can restore it later from the Trash tab.`)) return;
     button.disabled = true;
     try {
       await api(`/api/admin/products/${encodeURIComponent(product.id)}`, { method: "DELETE" });
       if (document.querySelector("#product-id").value === product.id) clearForm();
       inventory = await api("/api/admin/products");
       drawInventory();
-      showMessage(`“${product.name}” was deleted from the catalog.`);
+      showMessage(`“${product.name}” moved to Trash.`);
+    } catch (error) {
+      button.disabled = false;
+      showMessage(error.message, "error");
+    }
+    return;
+  }
+  if (button.dataset.action === "restore") {
+    button.disabled = true;
+    try {
+      await api(`/api/admin/products/${encodeURIComponent(product.id)}/restore`, { method: "POST" });
+      inventory = await api("/api/admin/products");
+      drawInventory();
+      showMessage(`“${product.name}” restored from Trash.`);
+    } catch (error) {
+      button.disabled = false;
+      showMessage(error.message, "error");
+    }
+    return;
+  }
+  if (button.dataset.action === "purge") {
+    if (!window.confirm(`Permanently delete “${product.name}”? This cannot be undone.`)) return;
+    button.disabled = true;
+    try {
+      await api(`/api/admin/products/${encodeURIComponent(product.id)}?permanent=1`, { method: "DELETE" });
+      if (document.querySelector("#product-id").value === product.id) clearForm();
+      inventory = await api("/api/admin/products");
+      drawInventory();
+      showMessage(`“${product.name}” permanently deleted.`);
     } catch (error) {
       button.disabled = false;
       showMessage(error.message, "error");
@@ -796,5 +906,22 @@ logoutButton.addEventListener("click", async () => {
   clearForm();
   clearSession();
   showMessage("You are signed out.");
+});
+document.querySelector("#add-variant-row")?.addEventListener("click", () => addVariantRow());
+document.querySelector("#tab-active")?.addEventListener("click", () => {
+  currentInventoryView = "active";
+  document.querySelector("#tab-active").classList.add("is-active");
+  document.querySelector("#tab-active").setAttribute("aria-selected", "true");
+  document.querySelector("#tab-trash").classList.remove("is-active");
+  document.querySelector("#tab-trash").setAttribute("aria-selected", "false");
+  drawInventory();
+});
+document.querySelector("#tab-trash")?.addEventListener("click", () => {
+  currentInventoryView = "trash";
+  document.querySelector("#tab-trash").classList.add("is-active");
+  document.querySelector("#tab-trash").setAttribute("aria-selected", "true");
+  document.querySelector("#tab-active").classList.remove("is-active");
+  document.querySelector("#tab-active").setAttribute("aria-selected", "false");
+  drawInventory();
 });
 openAdmin();

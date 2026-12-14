@@ -4,10 +4,11 @@ const search = document.querySelector("#product-search");
 const empty = document.querySelector("#empty-state");
 let activeFilter = "all";
 
-function whatsappUrl(name, restock = false) {
+function whatsappUrl(name, restock = false, variantLabel = "") {
+  const itemText = variantLabel ? `${name} (${variantLabel})` : name;
   const message = restock
-    ? `Hi AA Digital World! I'm interested in the ${name}. Please let me know if it is available or when it is back in stock.`
-    : `Hi AA Digital World! I'm interested in the ${name}. Is it available? I'd like to order.`;
+    ? `Hi AA Digital World! I'm interested in the ${itemText}. Please let me know if it is available or when it is back in stock.`
+    : `Hi AA Digital World! I'm interested in the ${itemText}. Is it available? I'd like to order.`;
   return `https://wa.me/2348025816245?text=${encodeURIComponent(message)}`;
 }
 
@@ -68,7 +69,10 @@ function render() {
   const term = search.value.trim().toLowerCase();
   const published = products.filter(product => product.is_published !== false && product.is_published !== 0);
   refreshCategoryFilters(published);
-  const visible = published.filter(product => (activeFilter === "all" || product.category === activeFilter) && `${product.name} ${product.detail} ${product.tag || ""}`.toLowerCase().includes(term));
+  const visible = published.filter(product => {
+    const variantText = Array.isArray(product.variants) ? product.variants.map(v => v.label || "").join(" ") : "";
+    return (activeFilter === "all" || product.category === activeFilter) && `${product.name} ${product.detail} ${product.tag || ""} ${variantText}`.toLowerCase().includes(term);
+  });
   document.querySelector("#all-count").textContent = published.length;
   grid.innerHTML = visible.map((product, index) => {
     const outOfStock = product.stock_quantity !== null && product.stock_quantity !== undefined && Number(product.stock_quantity) <= 0;
@@ -76,8 +80,14 @@ function render() {
     const statusMarkup = outOfStock
       ? '<p class="product-status is-unavailable">Out of stock</p>'
       : !available ? '<p class="product-status is-unavailable">Currently unavailable</p>' : "";
-    const price = productPrice(product.price_ngn);
-    const link = whatsappUrl(product.name, !available);
+    const variants = Array.isArray(product.variants) ? product.variants.filter(v => v && v.label) : [];
+    const initialVariant = variants[0] || null;
+    const initialPriceVal = initialVariant && initialVariant.price_ngn != null ? initialVariant.price_ngn : product.price_ngn;
+    const price = productPrice(initialPriceVal);
+    const link = whatsappUrl(product.name, !available, initialVariant ? initialVariant.label : "");
+    const variantsMarkup = variants.length
+      ? `<div class="product-variants" role="group" aria-label="Options for ${escapeHtml(product.name)}">${variants.map((v, i) => `<button type="button" class="variant-pill${i === 0 ? " is-active" : ""}" data-variant-label="${escapeHtml(v.label)}" data-variant-price="${v.price_ngn ?? ""}" data-base-price="${product.price_ngn ?? ""}" data-product-name="${escapeHtml(product.name)}" data-available="${available ? "1" : "0"}">${escapeHtml(v.label)}${v.price_ngn != null ? ` · ${productPrice(v.price_ngn)}` : ""}</button>`).join("")}</div>`
+      : "";
     const tag = escapeHtml(product.tag || ({charging:"Charging",cables:"Cables",accessories:"Accessories",gadgets:"Gadgets"}[product.category] || categoryName(product.category)));
     const images = Array.isArray(product.images) && product.images.length
       ? product.images
@@ -91,7 +101,7 @@ function render() {
     return `
     <article class="product-card" style="animation-delay:${Math.min(index * 35, 210)}ms">
       ${mediaMarkup}
-      <div class="product-info"><div><h3 class="product-title">${escapeHtml(product.name)}</h3><p class="product-description">${escapeHtml(product.detail)}${product.brand ? ` · ${escapeHtml(product.brand)}` : ""}</p>${price ? `<p class="product-price">${price}</p>` : ""}${statusMarkup}</div><a class="product-order${available ? "" : " is-unavailable"}" href="${link}" target="_blank" rel="noopener">${available ? "Order ↗" : "Restock info ↗"}</a></div>
+      <div class="product-info"><div><h3 class="product-title">${escapeHtml(product.name)}</h3><p class="product-description">${escapeHtml(product.detail)}${product.brand ? ` · ${escapeHtml(product.brand)}` : ""}</p>${variantsMarkup}<p class="product-price"${price ? "" : " hidden"}>${price}</p>${statusMarkup}</div><a class="product-order${available ? "" : " is-unavailable"}" href="${link}" target="_blank" rel="noopener">${available ? "Order ↗" : "Restock info ↗"}</a></div>
     </article>`;
   }).join("");
   empty.hidden = visible.length > 0;
@@ -105,6 +115,23 @@ document.querySelector(".filters").addEventListener("click", event => {
 });
 search.addEventListener("input", render);
 grid.addEventListener("click", event => {
+  const variantPill = event.target.closest(".variant-pill");
+  if (variantPill) {
+    const card = variantPill.closest(".product-card");
+    if (!card) return;
+    card.querySelectorAll(".variant-pill").forEach(p => p.classList.toggle("is-active", p === variantPill));
+    const vLabel = variantPill.dataset.variantLabel || "";
+    const vPrice = variantPill.dataset.variantPrice !== "" ? variantPill.dataset.variantPrice : variantPill.dataset.basePrice;
+    const priceEl = card.querySelector(".product-price");
+    if (priceEl) {
+      const formatted = productPrice(vPrice);
+      priceEl.textContent = formatted;
+      priceEl.hidden = !formatted;
+    }
+    const newLink = whatsappUrl(variantPill.dataset.productName || "", variantPill.dataset.available !== "1", vLabel);
+    card.querySelectorAll(".product-order, a.product-image, a.product-gallery-link").forEach(a => a.setAttribute("href", newLink));
+    return;
+  }
   const dot = event.target.closest(".gallery-dot");
   const navBtn = event.target.closest(".gallery-nav-btn");
   if (!dot && !navBtn) return;
