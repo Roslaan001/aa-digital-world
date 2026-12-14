@@ -42,7 +42,24 @@ async function api(path, { method = "GET", body, raw = false, contentType = "" }
   return result;
 }
 
-const DEFAULT_CATEGORIES = ["Charging", "Cables", "Accessories", "Gadgets"];
+const DEFAULT_CATEGORIES = [
+  "Charging",
+  "Power Banks",
+  "Cables",
+  "Audio & Earbuds",
+  "Smartwatches & Fitness Bands",
+  "Cases & Screen Guards",
+  "Storage & Memory",
+  "Wi-Fi & Networking",
+  "Ring Lights & Tripods",
+  "Gaming Accessories",
+  "Car Gadgets",
+  "Smart Home & Security",
+  "Mini Fans & Cooling",
+  "Clippers & Grooming",
+  "Accessories",
+  "Gadgets"
+];
 const STORAGE_KEY_CATEGORIES = "aa-admin-custom-categories";
 let customCategories = [];
 let selectedInventoryCategory = "all";
@@ -81,7 +98,24 @@ function displayPrice(value) {
 }
 
 function categoryName(value) {
-  return ({ charging: "Charging", cables: "Cables", accessories: "Accessories", gadgets: "Gadgets" })[value] || String(value || "Other").replace(/-/g, " ").replace(/\b\w/g, character => character.toUpperCase());
+  return ({
+    charging: "Charging",
+    "power-banks": "Power Banks",
+    cables: "Cables",
+    audio: "Audio & Earbuds",
+    smartwatches: "Smartwatches & Fitness Bands",
+    "phone-cases": "Cases & Screen Guards",
+    storage: "Storage & Memory",
+    networking: "Wi-Fi & Networking",
+    lighting: "Ring Lights & Tripods",
+    gaming: "Gaming Accessories",
+    "car-gadgets": "Car Gadgets",
+    "smart-home": "Smart Home & Security",
+    "portable-cooling": "Mini Fans & Cooling",
+    "personal-care": "Clippers & Grooming",
+    accessories: "Accessories",
+    gadgets: "Gadgets"
+  })[value] || String(value || "Other").replace(/-/g, " ").replace(/\b\w/g, character => character.toUpperCase());
 }
 
 function categoryLabel(product) {

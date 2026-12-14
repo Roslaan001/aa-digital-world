@@ -22,7 +22,24 @@ function productPrice(value) {
 }
 
 function categoryName(value) {
-  return ({ charging: "Charging", cables: "Cables", accessories: "Accessories", gadgets: "Gadgets" })[value]
+  return ({
+    charging: "Charging",
+    "power-banks": "Power Banks",
+    cables: "Cables",
+    audio: "Audio & Earbuds",
+    smartwatches: "Smartwatches & Fitness Bands",
+    "phone-cases": "Cases & Screen Guards",
+    storage: "Storage & Memory",
+    networking: "Wi-Fi & Networking",
+    lighting: "Ring Lights & Tripods",
+    gaming: "Gaming Accessories",
+    "car-gadgets": "Car Gadgets",
+    "smart-home": "Smart Home & Security",
+    "portable-cooling": "Mini Fans & Cooling",
+    "personal-care": "Clippers & Grooming",
+    accessories: "Accessories",
+    gadgets: "Gadgets"
+  })[value]
     || String(value || "Other").replace(/-/g, " ").replace(/\b\w/g, character => character.toUpperCase());
 }
 
@@ -88,7 +105,7 @@ function render() {
     const variantsMarkup = variants.length
       ? `<div class="product-variants" role="group" aria-label="Options for ${escapeHtml(product.name)}">${variants.map((v, i) => `<button type="button" class="variant-pill${i === 0 ? " is-active" : ""}" data-variant-label="${escapeHtml(v.label)}" data-variant-price="${v.price_ngn ?? ""}" data-base-price="${product.price_ngn ?? ""}" data-product-name="${escapeHtml(product.name)}" data-available="${available ? "1" : "0"}">${escapeHtml(v.label)}${v.price_ngn != null ? ` · ${productPrice(v.price_ngn)}` : ""}</button>`).join("")}</div>`
       : "";
-    const tag = escapeHtml(product.tag || ({charging:"Charging",cables:"Cables",accessories:"Accessories",gadgets:"Gadgets"}[product.category] || categoryName(product.category)));
+    const tag = escapeHtml(product.tag || categoryName(product.category));
     const images = Array.isArray(product.images) && product.images.length
       ? product.images
       : (product.image_url ? [product.image_url] : []);

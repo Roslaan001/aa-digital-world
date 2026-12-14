@@ -9,7 +9,19 @@ const IMAGE_TYPES = new Map([
 const VIDEO_TYPES = new Map([["video/mp4", "mp4"], ["video/webm", "webm"]]);
 const STANDARD_CATEGORIES = new Map([
   ["charging", "Charging"],
+  ["power-banks", "Power Banks"],
   ["cables", "Cables"],
+  ["audio", "Audio & Earbuds"],
+  ["smartwatches", "Smartwatches & Fitness Bands"],
+  ["phone-cases", "Cases & Screen Guards"],
+  ["storage", "Storage & Memory"],
+  ["networking", "Wi-Fi & Networking"],
+  ["lighting", "Ring Lights & Tripods"],
+  ["gaming", "Gaming Accessories"],
+  ["car-gadgets", "Car Gadgets"],
+  ["smart-home", "Smart Home & Security"],
+  ["portable-cooling", "Mini Fans & Cooling"],
+  ["personal-care", "Clippers & Grooming"],
   ["accessories", "Accessories"],
   ["gadgets", "Gadgets"]
 ]);
